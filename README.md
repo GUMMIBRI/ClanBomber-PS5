@@ -1,15 +1,26 @@
-# ClanBomber for PS5
+# Clan Bomber for PS5
 
-Native PS5 homebrew port of the GPL ClanBomber 2 SDL2 lineage. The console title is **ClanBomber**. This release contains local matches against the CPU, selectable CPU difficulty, and PNG character skin overrides.
+Native PS5 homebrew port of the GPL ClanBomber 2 SDL2 lineage, with local CPU matches and selectable character skins.
 
-## Install
+**Project status (December 2, 2026): dormant.** The owner is happy with the game; development is paused unless a future feature such as additional mascots justifies reopening. Existing releases remain available.
 
-Extract `ClanBomber-PS5-v0.1.0.zip` and copy the complete `PPSA77028` folder into the `homebrew` folder at the root of USB0. Launch ClanBomber manually through your PS5 homebrew launcher. The package contains the game data and uses the original ClanBomber logo art.
+## PS5 release and setup
 
-In **New Game → Local Player Setup**, set one player to the first joystick and another to CPU. Select **Start Local**. Use the D-pad or left stick to move, Cross or Circle to plant a bomb, Options to pause or resume, and Cross to advance the round results. Use the D-pad and Cross in menus. **New Game → CPU Difficulty** changes CPU bomb cadence. See `characters/README.md` for custom skins.
+Download **Clan Bomber 2.0** from [the release page](https://github.com/GUMMIBRI/ClanBomber-PS5/releases/tag/v2.0). Extract the complete `PPSA77028` folder into `homebrew` at the root of USB0, then launch through your homebrew launcher. Preserve existing saves and settings when updating.
 
-## Source and credits
+In **New Game → Local Player Setup**, assign the first joystick to a human player and another player to CPU, then select **Start Local**. Move with D-pad/left stick, plant bombs with Cross or Circle, pause with Options, and advance results with Cross. CPU difficulty is selectable in New Game.
 
-Game source is based on [the SDL2 fork](https://github.com/viti95/ClanBomber2) as vendored in [the Switch port](https://github.com/Mayo0x0/Clanbomber2-Nintendo-Switch-Port). See [asset provenance](ASSET-PROVENANCE.md), [upstream credits](upstream/README), and [the PS5 build instructions](ps5-native/BUILD.md).
+The PS5 roster includes the original skins plus **SUSE, GNU, Wilber (GIMP), Red Hat and Mandrake**. See `characters/README.md` for the skin format.
 
-The released executable is the owner-tested r12 build `01.000.012-2a6c4bef`, compiled from game source commit `cd9e9e9e4da1dc70d18a21bc7af015e75fa5d63b`. The published source snapshot adds build instructions and the native link inputs. The main branch also contains newer development source changes, including bounded diagnostic logging and input handling. These changes are not the tested r12 release; fullscreen presentation remains under development.
+## Source and preserved work
+
+- [Released r32 source snapshot](https://github.com/GUMMIBRI/ClanBomber-PS5/tree/archive/ps5-r32-source-20261202/ps5-native/r32-source-snapshot): text sources from the published source companion. 2.0 uses the same r32 executable and assets as 1.2, with version metadata updated.
+- [Full r32 source companion](https://github.com/GUMMIBRI/ClanBomber-PS5/releases/tag/v1.2): includes retained build inputs, dependency sources and notices. The source notes disclose remaining clean-rebuild and dependency-correspondence limitations.
+- [Desktop work](https://github.com/GUMMIBRI/ClanBomber-PS5/tree/desktop-ports-20261127) and [Android work](https://github.com/GUMMIBRI/ClanBomber-PS5/tree/android-port-20261127) remain on their existing branches.
+- `ps5-native/historical-working-tree/` preserves an older r26-era uncommitted patch. It is not the released r32 source and is not newly qualified.
+
+The root source tree retains earlier development history; do not assume it recreates the released 2.0 binary. [PS5 build notes](ps5-native/BUILD.md) and the release companion describe the retained recipes and limitations. A private NAS archive preserves local worktrees, builds and supporting evidence; private machine paths are not required for normal installation.
+
+## Credits and licenses
+
+Based on [the SDL2 fork](https://github.com/viti95/ClanBomber2), vendored through [the Switch port](https://github.com/Mayo0x0/Clanbomber2-Nintendo-Switch-Port). Original ClanBomber credits include Andreas Hundt and Denis Oliver Kropp. See [asset provenance](ASSET-PROVENANCE.md), [upstream credits](upstream/README), and the supplied licenses.

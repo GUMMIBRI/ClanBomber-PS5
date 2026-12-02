@@ -1,0 +1,679 @@
+diff --git a/src/ps5_main.cpp b/src/ps5_main.cpp
+index 7c12cde..f79398b 100644
+--- a/src/ps5_main.cpp
++++ b/src/ps5_main.cpp
+@@ -21,7 +21,7 @@ extern "C" int sceKernelUsleep(unsigned int);
+ 
+ namespace {
+ constexpr char log_root[] = "/mnt/usb0/homebrew/PPSA77028";
+-constexpr char diagnostic_build[] = "01.000.018";
++constexpr char diagnostic_build[] = "01.000.026";
+ constexpr unsigned slot_count = 6;
+ constexpr long log_limit = 16 * 1024;
+ char log_path[192]{};
+@@ -173,6 +173,10 @@ std::string ps5_app_path(const char *relative) {
+     return (app_root / relative).string();
+ }
+ 
++SDL_JoystickID ps5_menu_pad_id() {
++    return menu_pad ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(menu_pad)) : -1;
++}
++
+ void ps5_set_match_input(bool active) {
+     match_input = active;
+ }
+@@ -201,7 +205,12 @@ int main(int argc, char **argv) {
+         return 1;
+     }
+ 
++#ifdef CLANBOMBER_PS5_GPU
++    Config::set_softwareRendering(false);
++    Config::set_renderDriver("opengles2");
++#else
+     Config::set_softwareRendering(true);
++#endif
+     app = new ClanBomberApplication();
+     int result = 2;
+     try {
+diff --git a/upstream/src/Bomber.cpp b/upstream/src/Bomber.cpp
+index 557bc6a..1c08694 100644
+--- a/upstream/src/Bomber.cpp
++++ b/upstream/src/Bomber.cpp
+@@ -140,6 +140,14 @@ void Bomber::reset()
+ 
+     skateboards = Config::get_start_skateboards();
+     speed = 90 + (skateboards*40);
++#ifdef CLANBOMBER_PS5
++    easy_cpu_bomb_cooldown = 0;
++    if (Config::easy_cpu && controller &&
++        (controller->get_type() == Controller::AI || controller->get_type() == Controller::AI_mass)) {
++        speed -= 15;
++        easy_cpu_bomb_cooldown = 5.0f;
++    }
++#endif
+ 
+     can_kick = Config::get_start_kick();
+     cur_bombs = Config::get_start_bombs();
+@@ -336,7 +344,7 @@ void Bomber::put_bomb()
+         if (app->map->add_bomb( (int)((x+20)/40), (int)((y+20)/40), power, this, (int)x, (int)y ))
+         {
+ #ifdef CLANBOMBER_PS5
+-            if (easy_cpu) easy_cpu_bomb_cooldown = 2.5f;
++            if (easy_cpu) easy_cpu_bomb_cooldown = 5.0f;
+             log_match_event("bomb placed", number, controller->get_type(), static_cast<int>(x), static_cast<int>(y));
+ #endif
+             Resources::Game_putbomb()->play();
+diff --git a/upstream/src/ClanBomber.cpp b/upstream/src/ClanBomber.cpp
+index b396ddd..6638166 100644
+--- a/upstream/src/ClanBomber.cpp
++++ b/upstream/src/ClanBomber.cpp
+@@ -24,6 +24,7 @@
+ #include "AssetPath.h"
+ #include "ClanBomber.h"
+ 
++
+ #include <iostream>
+ #include <cstdlib>
+ #include <algorithm>
+@@ -45,6 +46,9 @@
+ #include "MapTile.h"
+ #include "Bomber.h"
+ #include "MapSelector.h"
++#ifdef CLANBOMBER_PS5
++#include "Controller_Joystick.h"
++#endif
+ #include "Bomb.h"
+ #include "Utils.h"
+ #include "UtilsGetHome.h"
+@@ -148,11 +152,30 @@ int ClanBomberApplication::init_SDL() {
+     ps5_start_menu_input();
+ #endif
+ 
++    int window_width = 800;
++    int window_height = 600;
+ #ifdef CLANBOMBER_PS5
+-    // Use the current VideoOut mode, with the original 4:3 logical canvas.
+-    const Uint32 fullscreen = SDL_WINDOW_FULLSCREEN_DESKTOP;
++    SDL_DisplayMode display_mode{};
++    if (SDL_GetDesktopDisplayMode(0, &display_mode) != 0) {
++        ps5_startup_log("desktop display mode", SDL_GetError());
++        return -1;
++    }
++    window_width = display_mode.w;
++    window_height = display_mode.h;
++#ifdef CLANBOMBER_PS5_GPU
++    if (SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES) != 0 ||
++        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2) != 0 ||
++        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0) != 0) {
++        ps5_startup_log("GPU context attributes", SDL_GetError());
++        return -1;
++    }
++    const Uint32 window_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_OPENGL;
++#else
++    const Uint32 window_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_BORDERLESS;
++#endif
+ #else
+     const Uint32 fullscreen = Config::get_fullscreen() ? SDL_WINDOW_FULLSCREEN : 0;
++    const Uint32 window_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | fullscreen;
+ #endif
+ 	Uint32 renderMode = (Config::get_softwareRendering()) ? SDL_RENDERER_SOFTWARE : SDL_RENDERER_ACCELERATED;
+ 
+@@ -178,8 +201,7 @@ int ClanBomberApplication::init_SDL() {
+ 	gameWindow = SDL_CreateWindow(PACKAGE_STRING,
+                           SDL_WINDOWPOS_UNDEFINED,
+                           SDL_WINDOWPOS_UNDEFINED,
+-                          800, 600,
+-                          SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | fullscreen);
++                          window_width, window_height, window_flags);
+ 
+ #ifdef CLANBOMBER_PS5
+     if (gameWindow) ps5_startup_log("SDL_CreateWindow", "ok");
+@@ -191,40 +213,75 @@ int ClanBomberApplication::init_SDL() {
+ #ifdef CLANBOMBER_PS5
+     ps5_startup_log("SDL_CreateRenderer", "begin");
+ #endif
+-	renderer = SDL_CreateRenderer(gameWindow, -1, renderMode);
+ #ifdef CLANBOMBER_PS5
++    int renderer_index = -1;
++    for (int i = 0; i < SDL_GetNumRenderDrivers(); ++i) {
++        SDL_RendererInfo driver{};
++        if (SDL_GetRenderDriverInfo(i, &driver) == 0 &&
++            (driver.flags & renderMode) == renderMode) {
++            renderer_index = i;
++            ps5_startup_log("requested renderer", driver.name);
++            break;
++        }
++    }
++    renderer = SDL_CreateRenderer(gameWindow, renderer_index, renderMode);
++#else
++    renderer = SDL_CreateRenderer(gameWindow, -1, renderMode);
++#endif
++#ifdef CLANBOMBER_PS5
++#ifndef CLANBOMBER_PS5_GPU
+     if (!renderer) {
+-        ps5_startup_log("fullscreen renderer failed", SDL_GetError());
++        ps5_startup_log("desktop renderer failed; diagnostic fallback to 800x600", SDL_GetError());
+         if (SDL_SetWindowFullscreen(gameWindow, 0) == 0) {
+             SDL_SetWindowSize(gameWindow, 800, 600);
+             renderer = SDL_CreateRenderer(gameWindow, -1, renderMode);
+         }
+     }
+-    if (renderer) {
+-        int width = 0, height = 0;
+-        SDL_GetRendererOutputSize(renderer, &width, &height);
+-        char detail[96];
+-        std::snprintf(detail, sizeof(detail), "%dx%d fullscreen=%d", width, height,
+-                      (SDL_GetWindowFlags(gameWindow) & SDL_WINDOW_FULLSCREEN) != 0);
+-        ps5_startup_log("SDL_CreateRenderer", detail);
+-    }
++#endif
+     if (!renderer) {
+         ps5_startup_log("SDL renderer creation", SDL_GetError());
+         return -1;
+     }
+ #endif
+ 
+-	SDL_RenderSetLogicalSize(renderer, 800, 600);
+ #ifdef CLANBOMBER_PS5
+-    int output_width = 0, output_height = 0;
+-    if (SDL_GetRendererOutputSize(renderer, &output_width, &output_height) == 0) {
+-        const int view_width = std::min(output_width, output_height * 4 / 3);
+-        const int view_height = std::min(output_height, output_width * 3 / 4);
+-        char detail[96];
+-        std::snprintf(detail, sizeof(detail), "output=%dx%d aspect-fit=%dx%d",
+-                      output_width, output_height, view_width, view_height);
+-        ps5_startup_log("display", detail);
++    int output_width = 0;
++    int output_height = 0;
++    if (SDL_GetRendererOutputSize(renderer, &output_width, &output_height) != 0 ||
++        output_width <= 0 || output_height <= 0 ||
++        SDL_RenderSetScale(renderer, output_width / 800.0f, output_height / 600.0f) != 0) {
++        ps5_startup_log("display setup failed", SDL_GetError());
++        return -1;
++    }
++    SDL_RendererInfo renderer_info{};
++    int actual_width = 0;
++    int actual_height = 0;
++    SDL_GetWindowSize(gameWindow, &actual_width, &actual_height);
++    SDL_DisplayMode present_mode{};
++    const bool have_present_mode = SDL_GetCurrentDisplayMode(0, &present_mode) == 0;
++    char detail[192];
++    if (SDL_GetRendererInfo(renderer, &renderer_info) == 0) {
++        std::snprintf(detail, sizeof(detail), "%s flags=0x%x",
++                      renderer_info.name, renderer_info.flags);
++        ps5_startup_log("renderer backend", detail);
+     }
++#ifdef CLANBOMBER_PS5_GPU
++    using GLGetString = const unsigned char *(*)(unsigned int);
++    auto get_gl_string = reinterpret_cast<GLGetString>(SDL_GL_GetProcAddress("glGetString"));
++    if (get_gl_string) {
++        const auto *device_name = get_gl_string(0x1F01); /* GL_RENDERER */
++        ps5_startup_log("GPU device", device_name ? reinterpret_cast<const char *>(device_name) : "unknown");
++    } else {
++        ps5_startup_log("GPU device", "glGetString unavailable");
++    }
++#endif
++    std::snprintf(detail, sizeof(detail), "window=%dx%d output=%dx%d present=%dx%d",
++                  actual_width, actual_height, output_width, output_height,
++                  have_present_mode ? present_mode.w : 0,
++                  have_present_mode ? present_mode.h : 0);
++    ps5_startup_log("display", detail);
++#else
++    SDL_RenderSetLogicalSize(renderer, 800, 600);
+ #endif
+ 
+    	SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+@@ -663,21 +720,29 @@ int ClanBomberApplication::main() {
+             if (!Config::save()) ps5_startup_log("CPU difficulty", "config save failed");
+             break;
+ #endif
+-		case LOCALGAME_START:
++		case LOCALGAME_START: {
+ #ifdef CLANBOMBER_PS5
+             ps5_startup_log("local match", "selected");
+ #endif
+ 			menu->scroll_out();
+ 			if (Config::get_number_of_opponents() > 1) {
+-				if (init_game()) {
+-					const bool return_to_title = run_game();
++                int restart_map = -1;
++                while (init_game(restart_map)) {
++                    const MatchExit result = run_game();
++                    if (result == MatchExit::Restart) {
++                        const auto &levels = map->map_list;
++                        const auto current = std::find(levels.begin(), levels.end(), map->get_current_map());
++                        restart_map = current == levels.end() ? -1 : static_cast<int>(current - levels.begin());
++                    }
+                     deinit_game();
+-                    if (return_to_title) menu->return_to_title();
+-				}
++                    if (result == MatchExit::Title) menu->return_to_title();
++                    if (result != MatchExit::Restart || restart_map < 0) break;
++                }
+ 			} else {
+ 				menu->scroll_in();
+ 			}
+ 			break;
++        }
+ 		default:
+ 			std::cout << result << std::endl;
+ 			break;
+@@ -685,11 +750,13 @@ int ClanBomberApplication::main() {
+ 	}
+ }
+ 
+-bool ClanBomberApplication::run_game() {
+-    bool return_to_title = false;
++ClanBomberApplication::MatchExit ClanBomberApplication::run_game() {
++    MatchExit result = MatchExit::Finished;
+ #ifdef CLANBOMBER_PS5
+-    bool confirm_title = false;
+-    bool select_title = false;
++    bool confirm_pause_choice = false;
++    enum PauseChoice { Resume, RestartMatch, ReturnToTitle, ChoiceCount };
++    int pause_choice = Resume;
++    const char *choices[] = {_("Resume"), _("Restart Match"), _("Return to Title")};
+     bool pause_needs_draw = true;
+ #endif
+ #ifdef CLANBOMBER_PS5
+@@ -698,6 +765,7 @@ bool ClanBomberApplication::run_game() {
+ #endif
+ 
+     cbe::Music *match_music = nullptr;
++    bool music_requested = false;
+ 
+ 	Timer::reset();
+ 
+@@ -713,6 +781,7 @@ bool ClanBomberApplication::run_game() {
+ 		SDL_Event event;
+ 		while (SDL_PollEvent(&event)) {
+ #ifdef CLANBOMBER_PS5
++            Controller_Joystick::handle_event(event, pause_game);
+             if (event.type == SDL_WINDOWEVENT &&
+                 (event.window.event == SDL_WINDOWEVENT_EXPOSED ||
+                  event.window.event == SDL_WINDOWEVENT_RESTORED))
+@@ -725,24 +794,30 @@ bool ClanBomberApplication::run_game() {
+                     switch (event.key.keysym.scancode) {
+                     case SDL_SCANCODE_UP:
+                     case SDL_SCANCODE_DOWN:
+-                        if (!confirm_title) {
+-                            select_title = !select_title;
++                        if (!confirm_pause_choice) {
++                            const int step = event.key.keysym.scancode == SDL_SCANCODE_UP ? -1 : 1;
++                            pause_choice = (pause_choice + step + ChoiceCount) % ChoiceCount;
+                             pause_needs_draw = true;
+                         }
+                         continue;
+                     case SDL_SCANCODE_BACKSPACE:
+-                        if (confirm_title) pause_needs_draw = true;
+-                        confirm_title = false;
++                        if (confirm_pause_choice) pause_needs_draw = true;
++                        else {
++                            pause_game = false;
++                            Controller_Joystick::pause_transition(true);
++                        }
++                        confirm_pause_choice = false;
+                         continue;
+                     case SDL_SCANCODE_RETURN:
+-                        if (confirm_title) {
+-                            return_to_title = true;
++                        if (confirm_pause_choice) {
++                            result = pause_choice == RestartMatch ? MatchExit::Restart : MatchExit::Title;
+                             escape = true;
+-                        } else if (select_title) {
+-                            confirm_title = true;
++                        } else if (pause_choice != Resume) {
++                            confirm_pause_choice = true;
+                             pause_needs_draw = true;
+                         } else {
+                             pause_game = false;
++                            Controller_Joystick::pause_transition(true);
+                         }
+                         break;
+                     default:
+@@ -762,8 +837,9 @@ bool ClanBomberApplication::run_game() {
+ 				case SDL_SCANCODE_F3:
+ 					pause_game = !pause_game;
+ #ifdef CLANBOMBER_PS5
+-                    confirm_title = false;
+-                    select_title = false;
++                    Controller_Joystick::pause_transition(false);
++                    confirm_pause_choice = false;
++                    pause_choice = Resume;
+                     pause_needs_draw = true;
+                     ps5_startup_log("local match pause", pause_game ? "paused" : "resumed");
+ #endif
+@@ -775,6 +851,19 @@ bool ClanBomberApplication::run_game() {
+ 			}
+ 		}
+ 
++#ifdef CLANBOMBER_PS5
++        if (escape) break;
++#endif
++        if (play_music != music_requested) {
++            music_requested = play_music;
++            if (music_requested) {
++                if (!match_music) match_music = Resources::Music();
++                match_music->playLoop();
++            } else if (match_music) {
++                match_music->stop();
++            }
++        }
++
+ #ifdef CLANBOMBER_PS5
+         if (escape) break;
+         if (pause_game && !pause_needs_draw) {
+@@ -785,31 +874,29 @@ bool ClanBomberApplication::run_game() {
+         SDL_RenderClear(renderer);
+ #endif
+ 
+-        if (play_music) {
+-            if (!match_music) match_music = Resources::Music();
+-            if (!match_music->isPlaying()) match_music->playLoop();
+-        } else if (match_music && match_music->isPlaying()) {
+-            match_music->stop();
+-        }
++
+ 
+ 		if (pause_game) {
+ 			show_all();
+ 			CB_FillRect(0, 0, 800, 600, 0, 0, 0, 123);
+-			Resources::Font_big()->render(_("- PAUSED -"), 400, 300,
+-					cbe::FontAlignment_0topcenter);
+ #ifdef CLANBOMBER_PS5
+             pause_needs_draw = false;
++            CB_FillRect(230, 225, 340, 210, 0, 0, 255, 135);
++            Resources::Font_big()->render(_("Paused"), 400, 240, cbe::FontAlignment_0topcenter);
+             auto *font = Resources::Font_small();
+-            if (confirm_title) {
+-                font->render(_("Return to Title?"), 400, 346, cbe::FontAlignment_0topcenter);
+-                font->render(_("CROSS: Confirm   CIRCLE: Cancel"), 400, 374, cbe::FontAlignment_0topcenter);
+-            } else {
+-                font->render(select_title ? _("Resume") : _("> Resume"), 400, 346, cbe::FontAlignment_0topcenter);
+-                font->render(select_title ? _("> Return to Title") : _("Return to Title"),
+-                             400, 374, cbe::FontAlignment_0topcenter);
+-                font->render(_("D-PAD: Select   CROSS: Choose   OPTIONS: Resume"),
+-                             400, 408, cbe::FontAlignment_0topcenter);
++            for (int choice = 0; choice < ChoiceCount; ++choice) {
++                const int y = 294 + choice * 32;
++                if (choice == pause_choice)
++                    CB_FillRect(230, y - 4, 340, 30, 0, 30, 170, 170);
++                font->render(choices[choice], 400, y, cbe::FontAlignment_0topcenter);
+             }
++            if (confirm_pause_choice) {
++                font->render(pause_choice == RestartMatch ? _("Restart Match?") : _("Return to Title?"),
++                             400, 400, cbe::FontAlignment_0topcenter);
++            }
++#else
++            Resources::Font_big()->render(_("- PAUSED -"), 400, 300,
++                                          cbe::FontAlignment_0topcenter);
+ #endif
+ 			SDL_RenderPresent(renderer);
+ 			continue;
+@@ -840,15 +927,15 @@ bool ClanBomberApplication::run_game() {
+ #ifdef CLANBOMBER_PS5
+     ps5_set_match_input(false);
+     pause_game = false;
+-    if (return_to_title) {
++    if (result != MatchExit::Finished) {
+         SDL_PumpEvents();
+         SDL_FlushEvent(SDL_KEYDOWN);
+-        ps5_startup_log("local match", "return to title confirmed");
++        ps5_startup_log("local match", result == MatchExit::Restart ? "restart confirmed" : "return to title confirmed");
+     }
+ #endif
+     if (match_music && match_music->isPlaying())
+         match_music->stop();
+-    return return_to_title;
++    return result;
+ }
+ 
+ Menu *
+@@ -980,7 +1067,7 @@ void ClanBomberApplication::show_all() {
+ 	}
+ }
+ 
+-bool ClanBomberApplication::init_game() {
++bool ClanBomberApplication::init_game(int restart_map) {
+ #ifdef CLANBOMBER_PS5
+     ps5_startup_log("local match", "begin initialization");
+ #endif
+@@ -999,7 +1086,9 @@ bool ClanBomberApplication::init_game() {
+ 		return false;
+ 	}
+ 
+-	if (Config::get_random_map_order()) {
++	if (restart_map >= 0) {
++        map->load(restart_map);
++    } else if (Config::get_random_map_order()) {
+ 		map->load_random_valid();
+ 	} else {
+ 		if (Config::get_start_map() > map->get_map_count() - 1) {
+diff --git a/upstream/src/ClanBomber.h b/upstream/src/ClanBomber.h
+index cba9e82..b667b0a 100644
+--- a/upstream/src/ClanBomber.h
++++ b/upstream/src/ClanBomber.h
+@@ -154,11 +154,12 @@ protected:
+     int init_SDL();
+     void init_audio();
+     void run_intro();
+-    bool init_game(); // single player init
++    bool init_game(int restart_map = -1); // single player init
+     void deinit_game();
+     void show_tutorial();
+ 
+-    bool run_game();
++    enum class MatchExit { Finished, Restart, Title };
++    MatchExit run_game();
+     void show_all();
+     void act_all();
+     void delete_some();
+diff --git a/upstream/src/Controller_Joystick.cpp b/upstream/src/Controller_Joystick.cpp
+index 7f12d55..f8e4551 100644
+--- a/upstream/src/Controller_Joystick.cpp
++++ b/upstream/src/Controller_Joystick.cpp
+@@ -26,6 +26,7 @@
+ 
+ #include <SDL2/SDL.h>
+ #include <cstdlib>
++#include <algorithm>
+ 
+ Controller_Joystick::Controller_Joystick(int joystick_nr) : Controller()
+ {
+@@ -44,10 +45,63 @@ Controller_Joystick::Controller_Joystick(int joystick_nr) : Controller()
+     {
+         joystick = SDL_JoystickOpen(joystick_nr);
+     }
++#ifdef CLANBOMBER_PS5
++    SDL_Joystick *device = gamecontroller ? SDL_GameControllerGetJoystick(gamecontroller) : joystick;
++    if (device) {
++        instance_id = SDL_JoystickInstanceID(device);
++        controllers.push_back(this);
++    }
++#endif
++}
++
++#ifdef CLANBOMBER_PS5
++std::vector<Controller_Joystick *> Controller_Joystick::controllers;
++
++void Controller_Joystick::handle_event(const SDL_Event &event, bool paused)
++{
++    for (auto *controller : controllers) {
++        int button = -1;
++        bool down = false;
++        if (controller->gamecontroller &&
++            (event.type == SDL_CONTROLLERBUTTONDOWN || event.type == SDL_CONTROLLERBUTTONUP) &&
++            event.cbutton.which == controller->instance_id) {
++            if (event.cbutton.button == SDL_CONTROLLER_BUTTON_A) button = 0;
++            if (event.cbutton.button == SDL_CONTROLLER_BUTTON_B) button = 1;
++            down = event.type == SDL_CONTROLLERBUTTONDOWN;
++        } else if (controller->joystick &&
++                   (event.type == SDL_JOYBUTTONDOWN || event.type == SDL_JOYBUTTONUP) &&
++                   event.jbutton.which == controller->instance_id && event.jbutton.button < 2) {
++            button = event.jbutton.button;
++            down = event.type == SDL_JOYBUTTONDOWN;
++        }
++        if (button < 0) continue;
++        const unsigned bit = 1u << button;
++        if (down) controller->bomb_buttons_held |= bit;
++        else controller->bomb_buttons_held &= ~bit;
++        if (!down && controller->bomb_buttons_held == 0)
++            controller->wait_for_bomb_release = false;
++        if (down && !paused && !controller->wait_for_bomb_release)
++            controller->bomb_press_pending = true;
++    }
+ }
+ 
++extern SDL_JoystickID ps5_menu_pad_id();
++
++void Controller_Joystick::pause_transition(bool menu_button)
++{
++    for (auto *controller : controllers) {
++        controller->bomb_press_pending = false;
++        controller->wait_for_bomb_release = controller->bomb_buttons_held != 0 ||
++            (menu_button && controller->instance_id == ps5_menu_pad_id());
++    }
++}
++#endif
++
+ Controller_Joystick::~Controller_Joystick()
+ {
++#ifdef CLANBOMBER_PS5
++    controllers.erase(std::remove(controllers.begin(), controllers.end(), this), controllers.end());
++#endif
+     if (gamecontroller != NULL)
+     {
+         SDL_GameControllerClose(gamecontroller);
+@@ -63,7 +117,12 @@ Controller_Joystick::~Controller_Joystick()
+ void Controller_Joystick::update()
+ {
+     const Sint16 tolerance = 12000;
+-    if (!active) return;
++    if (!active) {
++#ifdef CLANBOMBER_PS5
++        bomb_press_pending = false;
++#endif
++        return;
++    }
+ 
+     bool b_left = false, b_right = false, b_up = false, b_down = false;
+     bool b_bomb = false;
+@@ -153,6 +212,16 @@ void Controller_Joystick::update()
+         put_bomb = false;
+         bomb_button_down = true;
+     }
++#ifdef CLANBOMBER_PS5
++    if (wait_for_bomb_release) {
++        put_bomb = false;
++        bomb_press_pending = false;
++        if (!b_bomb) wait_for_bomb_release = false;
++    } else {
++        put_bomb = bomb_press_pending || put_bomb;
++        bomb_press_pending = false;
++    }
++#endif
+ }
+ 
+ void Controller_Joystick::reset()
+@@ -164,6 +233,9 @@ void Controller_Joystick::reset()
+ 
+     put_bomb = false;
+     bomb_button_down = true;
++#ifdef CLANBOMBER_PS5
++    bomb_press_pending = false;
++#endif
+ 
+     reverse = false;
+ }
+diff --git a/upstream/src/Controller_Joystick.h b/upstream/src/Controller_Joystick.h
+index 773b9a0..01a093a 100644
+--- a/upstream/src/Controller_Joystick.h
++++ b/upstream/src/Controller_Joystick.h
+@@ -27,6 +27,9 @@
+ #include "Controller.h"
+ 
+ #include <SDL2/SDL.h>
++#ifdef CLANBOMBER_PS5
++#include <vector>
++#endif
+ 
+ class Bomber;
+ 
+@@ -43,11 +46,22 @@ public:
+     bool is_up();
+     bool is_down();
+     bool is_bomb();
++#ifdef CLANBOMBER_PS5
++    static void handle_event(const SDL_Event &event, bool paused);
++    static void pause_transition(bool menu_button);
++#endif
+ 
+ private:
+     SDL_Joystick        *joystick;
+     SDL_GameController  *gamecontroller;
+ 
++#ifdef CLANBOMBER_PS5
++    static std::vector<Controller_Joystick *> controllers;
++    SDL_JoystickID instance_id = -1;
++    bool bomb_press_pending = false;
++    bool wait_for_bomb_release = false;
++    unsigned bomb_buttons_held = 0;
++#endif
+     bool bomb_button_down;
+ 
+     bool left;
+diff --git a/upstream/src/MapSelector.cpp b/upstream/src/MapSelector.cpp
+index ab5d110..449979f 100644
+--- a/upstream/src/MapSelector.cpp
++++ b/upstream/src/MapSelector.cpp
+@@ -34,11 +34,11 @@ MapSelector::MapSelector( ClanBomberApplication *_app )
+ 
+     map = new Map(app);
+ 
+-    if (Config::get_start_map() > map->get_map_count()-1)
+-    {
+-        Config::set_start_map( map->get_map_count() -1 );
+-    }
+-    current_map = Config::get_start_map();
++    const int map_count = map->get_map_count();
++    if (map_count == 0)
++        return;
++
++    current_map = std::max(0, std::min(Config::get_start_map(), map_count - 1));
+     map_at_top = std::min( current_map-5, map->get_map_count()-11 );
+     if (map_at_top < 0) map_at_top = 0;
+ 
+@@ -68,6 +68,9 @@ MapSelector::~MapSelector()
+ 
+ void MapSelector::exec()
+ {
++    if (map->get_map_count() == 0)
++        return;
++
+     draw();
+ 
+     while (1)
+@@ -87,6 +90,9 @@ void MapSelector::exec()
+                     map->save_selection();
+                     return;
+                     break;
++#ifdef CLANBOMBER_PS5
++                case SDL_SCANCODE_RETURN:
++#endif
+                 case SDL_SCANCODE_SPACE:
+                 {
+                     map->map_list[current_map]->toggle();
+@@ -171,7 +177,12 @@ void MapSelector::draw()
+     Resources::Font_big()->render(map->get_name(), 510, 50,
+                                   cbe::FontAlignment_0topcenter);
+ 
+-#ifdef __SWITCH__
++#ifdef CLANBOMBER_PS5
++    Resources::Font_small()->render(_("CROSS   TOGGLE MAP"), 10,
++                                    530, cbe::FontAlignment_0topleft);
++    Resources::Font_small()->render(_("CIRCLE   BACK"), 10,
++                                    550, cbe::FontAlignment_0topleft);
++#elif defined(__SWITCH__)
+     Resources::Font_small()->render(_("Y   TOGGLE CURRENT SELECTION"), 10,
+                                     530, cbe::FontAlignment_0topleft);
+     Resources::Font_small()->render(_("L   SELECT ALL MAPS"), 10, 550,
