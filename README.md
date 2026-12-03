@@ -24,3 +24,13 @@ The root source tree retains earlier development history; do not assume it recre
 ## Credits and licenses
 
 Based on [the SDL2 fork](https://github.com/viti95/ClanBomber2), vendored through [the Switch port](https://github.com/Mayo0x0/Clanbomber2-Nintendo-Switch-Port). Original ClanBomber credits include Andreas Hundt and Denis Oliver Kropp. See [asset provenance](ASSET-PROVENANCE.md), [upstream credits](upstream/README), and the supplied licenses.
+
+<!-- gummibri-kofi -->
+## Support GUMMIBRI's port work
+
+If you would like to support GUMMIBRI's work on this fork, [buy a coffee on Ko-fi](https://ko-fi.com/gummibri). Support is optional.
+
+[<img src="https://raw.githubusercontent.com/GUMMIBRI/parasite-eve-ps5/main/docs/support/kofi.svg" alt="Scan to support GUMMIBRI on Ko-fi" width="160" height="160">](https://ko-fi.com/gummibri)
+
+https://ko-fi.com/gummibri
+<!-- /gummibri-kofi -->
